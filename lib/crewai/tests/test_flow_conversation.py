@@ -1102,6 +1102,69 @@ class TestConversationalFlow:
         mock_finalize.assert_called_once_with()
         assert flow.defer_trace_finalization is False
 
+    @pytest.mark.parametrize("previous_defer", [False, True])
+    def test_chat_restores_defer_setting_when_finalize_raises(
+        self, previous_defer: bool
+    ) -> None:
+        @ConversationConfig(defer_trace_finalization=previous_defer)
+        class MyChat(ConversationalFlow):
+            pass
+
+        flow = MyChat()
+        flow.defer_trace_finalization = previous_defer
+
+        with (
+            patch.object(
+                flow,
+                "finalize_session_traces",
+                side_effect=RuntimeError("finalization failed"),
+            ) as mock_finalize,
+            pytest.raises(RuntimeError, match="finalization failed"),
+        ):
+            flow.chat(input_fn=lambda _: "quit", output_fn=lambda _: None)
+
+        mock_finalize.assert_called_once_with()
+        assert flow.defer_trace_finalization is previous_defer
+
+    @pytest.mark.parametrize("exit_error", [EOFError, KeyboardInterrupt])
+    def test_chat_finalizes_and_restores_defer_setting_on_input_exit(
+        self, exit_error: type[BaseException]
+    ) -> None:
+        @ConversationConfig(defer_trace_finalization=False)
+        class MyChat(ConversationalFlow):
+            pass
+
+        flow = MyChat()
+        outputs: list[str] = []
+
+        def input_fn(_: str) -> str:
+            raise exit_error
+
+        with patch.object(flow, "finalize_session_traces") as mock_finalize:
+            flow.chat(input_fn=input_fn, output_fn=outputs.append)
+
+        mock_finalize.assert_called_once_with()
+        assert outputs == [""]
+        assert flow.defer_trace_finalization is False
+
+    def test_chat_defer_opt_out_does_not_change_defer_setting(self) -> None:
+        @ConversationConfig(defer_trace_finalization=False)
+        class MyChat(ConversationalFlow):
+            pass
+
+        flow = MyChat()
+        flow.defer_trace_finalization = True
+
+        with patch.object(flow, "finalize_session_traces") as mock_finalize:
+            flow.chat(
+                defer_trace_finalization=False,
+                input_fn=lambda _: "quit",
+                output_fn=lambda _: None,
+            )
+
+        mock_finalize.assert_called_once_with()
+        assert flow.defer_trace_finalization is True
+
     def test_chat_stringifies_repl_output_like_conversation_helpers(self) -> None:
         class RawResult:
             raw = "raw assistant output"
